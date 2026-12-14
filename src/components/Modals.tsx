@@ -32,14 +32,21 @@ export function SearchModal({
 
   async function runSearch(value: string) {
     setQ(value);
-    if (value.trim().length < 2) {
+    const propMatch = value.trim().match(/^property:([A-Za-z0-9_-]+)(?::(.*))?$/);
+    if (value.trim().length < 2 && !propMatch) {
       setResults(null);
       return;
     }
     setBusy(true);
     try {
       const vaultId = summaries[0]?.vaultId ?? "";
-      const res = await fetch(`/api/search?q=${encodeURIComponent(value)}&vaultId=${vaultId}&limit=50`, { credentials: "same-origin" });
+      const params = new URLSearchParams({ vaultId, limit: "50" });
+      if (propMatch) {
+        params.set("property", propMatch[2] ? `${propMatch[1]}:${propMatch[2]}` : propMatch[1]);
+      } else {
+        params.set("q", value);
+      }
+      const res = await fetch(`/api/search?${params.toString()}`, { credentials: "same-origin" });
       const body = (await res.json()) as { ok: boolean; data?: { items: NoteSummary[] } };
       setResults(body.ok && body.data ? body.data.items : []);
     } catch {
@@ -67,7 +74,7 @@ export function SearchModal({
           <input
             value={q}
             onChange={(e) => runSearch(e.target.value)}
-            placeholder="Search titles and content…"
+            placeholder="Search titles and content, or property:status:done…"
             aria-label="Search notes"
             className="h-10 w-full rounded-md border border-border-subtle bg-bg-input pr-3 pl-9 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none"
             autoFocus
@@ -97,7 +104,7 @@ export function SearchModal({
             </ul>
           )
         ) : (
-          <p className="py-2 text-[13px] text-text-muted">Type at least 2 characters to search note titles and content.</p>
+          <p className="py-2 text-[13px] text-text-muted">Type at least 2 characters to search note titles and content, or use <span className="font-mono">property:key:value</span> to filter by frontmatter.</p>
         )}
       </div>
     </Modal>

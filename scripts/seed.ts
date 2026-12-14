@@ -2,7 +2,7 @@ import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { connectDB } from "../src/lib/db";
 import { User, Vault, Folder, Note, Template, Canvas } from "../src/lib/models";
-import { extractTags } from "../src/lib/markdown";
+import { extractTags, parseFrontmatter, mergeTags, frontmatterAliases } from "../src/lib/markdown";
 
 const DEMO_PASSWORD = "Demo1234!";
 
@@ -174,7 +174,15 @@ Hubs like [[Welcome to Mindvault]] and [[Project Atlas Overview]] hold the graph
     folder: "Projects",
     title: "Project Atlas Overview",
     daysAgo: 14,
-    body: `# Project Atlas Overview
+    body: `---
+status: active
+priority: 1
+due: 2027-01-15
+tags: [project/atlas]
+aliases: [Atlas Hub]
+---
+
+# Project Atlas Overview
 
 **Atlas** is our fictional mapping platform for field researchers. This note is the hub.
 
@@ -202,7 +210,14 @@ Weekly syncs land in [[Meeting Notes 2026-12-10]]. Decisions get their own notes
     folder: "Projects",
     title: "Atlas Roadmap Q1",
     daysAgo: 12,
-    body: `# Atlas Roadmap Q1
+    body: `---
+status: in-progress
+priority: 2
+due: 2027-02-01
+reviewed: true
+---
+
+# Atlas Roadmap Q1
 
 ## Milestones
 
@@ -522,16 +537,24 @@ async function main() {
 
   const noteIds = new Map<string, mongoose.Types.ObjectId>();
   for (const n of NOTES) {
+    const { properties } = parseFrontmatter(n.body);
     const id = await upsert(Note as never, `note:demo:${n.key}`, {
       vaultId,
       ownerId: adaId,
       folderId: n.folder ? folderIds.get(n.folder) ?? null : null,
       title: n.title,
       body: n.body,
-      tags: extractTags(n.body),
+      tags: mergeTags(properties, n.body),
+      properties,
+      aliases: frontmatterAliases(properties),
       isDaily: false,
       dailyDate: null,
     });
+    // keep denormalized frontmatter in sync on re-runs (upsert is $setOnInsert)
+    await Note.updateOne(
+      { _id: id },
+      { $set: { properties, aliases: frontmatterAliases(properties), tags: mergeTags(properties, n.body) } },
+    );
     noteIds.set(n.key, id);
     // backdate for realistic freshness (only matters on first insert; harmless on re-run)
     await Note.updateOne({ _id: id }, { $set: { createdAt: daysAgo(n.daysAgo), updatedAt: daysAgo(Math.max(0, n.daysAgo - 2)) } });

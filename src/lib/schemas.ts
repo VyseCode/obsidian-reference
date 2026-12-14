@@ -171,10 +171,26 @@ export const captureSchema = z
   })
   .strict();
 
+export const propertyValueSchema = z.union([
+  z.string().max(500),
+  z.number().finite(),
+  z.boolean(),
+  z.array(z.string().max(200)).max(50),
+]);
+
+export const notePropertiesSchema = z
+  .record(z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, "Property keys must be 1-40 letters, digits, _ or -."), propertyValueSchema)
+  .refine((v) => Object.keys(v).length <= 50, { message: "A note can have at most 50 properties." });
+
+export const patchPropertiesSchema = z
+  .object({ properties: notePropertiesSchema })
+  .strict();
+
 export const searchQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   vaultId: objectId.optional(),
   tag: z.string().trim().max(60).optional(),
+  property: z.string().trim().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   page: z.coerce.number().int().min(1).max(10000).optional(),
 });

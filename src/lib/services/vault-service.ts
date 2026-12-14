@@ -3,7 +3,16 @@ import { Vault, Folder, Note, Template, Canvas } from "@/lib/models";
 import { ApiError, notFound } from "@/lib/api";
 import { publish } from "@/lib/events";
 import { oid, iso } from "@/lib/serialize";
-import { extractTags, extractWikilinks, excerptOf } from "@/lib/markdown";
+import {
+  extractTags,
+  extractWikilinks,
+  excerptOf,
+  parseFrontmatter,
+  setFrontmatter,
+  mergeTags,
+  frontmatterAliases,
+  type PropertyValue,
+} from "@/lib/markdown";
 import { escapeRegex } from "@/lib/pagination";
 
 export type VaultDTO = { id: string; name: string; createdAt: string; updatedAt: string };
@@ -22,6 +31,8 @@ export type NoteDTO = {
   title: string;
   body: string;
   tags: string[];
+  properties: Record<string, PropertyValue>;
+  aliases: string[];
   isDaily: boolean;
   dailyDate: string | null;
   createdAt: string;
@@ -33,6 +44,8 @@ export type NoteSummaryDTO = {
   folderId: string | null;
   title: string;
   tags: string[];
+  properties: Record<string, PropertyValue>;
+  aliases: string[];
   isDaily: boolean;
   dailyDate: string | null;
   excerpt: string;
@@ -59,6 +72,12 @@ function toFolder(doc: Record<string, unknown>): FolderDTO {
   };
 }
 
+function toProperties(doc: Record<string, unknown>): Record<string, PropertyValue> {
+  const p = doc.properties;
+  if (!p || typeof p !== "object" || Array.isArray(p)) return {};
+  return p as Record<string, PropertyValue>;
+}
+
 function toNote(doc: Record<string, unknown>): NoteDTO {
   return {
     id: oid(doc._id),
@@ -67,6 +86,8 @@ function toNote(doc: Record<string, unknown>): NoteDTO {
     title: String(doc.title ?? ""),
     body: String(doc.body ?? ""),
     tags: Array.isArray(doc.tags) ? (doc.tags as string[]) : [],
+    properties: toProperties(doc),
+    aliases: Array.isArray(doc.aliases) ? (doc.aliases as string[]) : [],
     isDaily: Boolean(doc.isDaily),
     dailyDate: doc.dailyDate ? String(doc.dailyDate) : null,
     createdAt: doc.createdAt ? iso(doc.createdAt) : "",
@@ -81,10 +102,22 @@ function toSummary(doc: Record<string, unknown>): NoteSummaryDTO {
     folderId: doc.folderId ? oid(doc.folderId) : null,
     title: String(doc.title ?? ""),
     tags: Array.isArray(doc.tags) ? (doc.tags as string[]) : [],
+    properties: toProperties(doc),
+    aliases: Array.isArray(doc.aliases) ? (doc.aliases as string[]) : [],
     isDaily: Boolean(doc.isDaily),
     dailyDate: doc.dailyDate ? String(doc.dailyDate) : null,
     excerpt: excerptOf(String(doc.body ?? "")),
     updatedAt: doc.updatedAt ? iso(doc.updatedAt) : "",
+  };
+}
+
+/** Denormalize frontmatter from a body: parsed properties + merged tags + aliases. */
+function denormalize(body: string) {
+  const { properties } = parseFrontmatter(body);
+  return {
+    properties,
+    tags: mergeTags(properties, body),
+    aliases: frontmatterAliases(properties),
   };
 }
 
@@ -138,7 +171,7 @@ export async function getTree(userId: string, vaultId: string) {
   const [folders, notes] = await Promise.all([
     Folder.find({ vaultId }).select("parentId name createdAt updatedAt").sort({ name: 1 }).limit(500).lean(),
     Note.find({ vaultId })
-      .select("folderId title tags isDaily dailyDate body updatedAt")
+      .select("folderId title tags properties aliases isDaily dailyDate body updatedAt")
       .sort({ title: 1 })
       .limit(1000)
       .lean(),
@@ -276,7 +309,7 @@ export async function createNote(
     folderId: input.folderId ?? null,
     title: input.title,
     body,
-    tags: extractTags(body),
+    ...denormalize(body),
   });
   publish({ type: "note.created", entity: "note", entityId: oid(note._id), vaultId: input.vaultId, actorId: userId });
   return toNote(note.toObject() as Record<string, unknown>);
@@ -302,7 +335,7 @@ export async function patchNote(
   }
   if (patch.body !== undefined) {
     set.body = patch.body;
-    set.tags = extractTags(patch.body);
+    Object.assign(set, denormalize(patch.body));
   }
   if (patch.folderId !== undefined) {
     if (patch.folderId) {
@@ -312,6 +345,27 @@ export async function patchNote(
     set.folderId = patch.folderId;
   }
   const updated = await Note.findByIdAndUpdate(noteId, { $set: set }, { new: true, runValidators: true }).lean();
+  publish({ type: "note.updated", entity: "note", entityId: noteId, vaultId, actorId: userId });
+  return toNote(updated as Record<string, unknown>);
+}
+
+/**
+ * Replace a note's properties wholesale: rewrites the frontmatter block in
+ * the body (source of truth) and re-denormalizes tags/aliases/properties.
+ */
+export async function patchNoteProperties(
+  userId: string,
+  noteId: string,
+  properties: Record<string, PropertyValue>,
+): Promise<NoteDTO> {
+  const note = await requireNote(userId, noteId);
+  const vaultId = oid(note.vaultId);
+  const body = setFrontmatter(String(note.body ?? ""), properties);
+  const updated = await Note.findByIdAndUpdate(
+    noteId,
+    { $set: { body, ...denormalize(body) } },
+    { new: true, runValidators: true },
+  ).lean();
   publish({ type: "note.updated", entity: "note", entityId: noteId, vaultId, actorId: userId });
   return toNote(updated as Record<string, unknown>);
 }
@@ -440,25 +494,73 @@ export async function getTags(userId: string, vaultId: string) {
     .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 }
 
+export type PropertyFilter = { key: string; value?: string };
+
+/** Parse `key:value` (value optional) into a property filter; null when malformed. */
+export function parsePropertyFilter(raw: string): PropertyFilter | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const colon = trimmed.indexOf(":");
+  const key = (colon >= 0 ? trimmed.slice(0, colon) : trimmed).trim().toLowerCase();
+  if (!/^[a-z0-9_-]{1,40}$/.test(key)) return null;
+  const value = colon >= 0 ? trimmed.slice(colon + 1).trim() : "";
+  return { key, value: value || undefined };
+}
+
+function propertyMatches(value: PropertyValue | undefined, wanted: string): boolean {
+  if (value === undefined) return false;
+  const needle = wanted.toLowerCase();
+  if (Array.isArray(value)) return value.some((v) => v.toLowerCase() === needle);
+  if (typeof value === "boolean") return (value ? "true" : "false") === needle;
+  return String(value).toLowerCase() === needle;
+}
+
 export async function searchNotes(
   userId: string,
   vaultId: string,
   q: string,
-  opts: { limit: number; page: number },
+  opts: { limit: number; page: number; property?: string },
 ) {
   await requireVault(userId, vaultId);
   const query = q.trim().slice(0, 100);
-  if (query.length < 2) return { items: [] as NoteSummaryDTO[], total: 0 };
-  const rx = new RegExp(escapeRegex(query), "i");
-  const filter = { vaultId, $or: [{ title: rx }, { body: rx }] };
+  const propFilter = opts.property ? parsePropertyFilter(opts.property) : null;
+  if (query.length < 2 && !propFilter) return { items: [] as NoteSummaryDTO[], total: 0 };
+
+  const filter: Record<string, unknown> = { vaultId };
+  if (query.length >= 2) {
+    const rx = new RegExp(escapeRegex(query), "i");
+    filter.$or = [{ title: rx }, { body: rx }];
+  }
+  if (propFilter) {
+    // Mongo dot-notation on the denormalized map; array values match by containment.
+    // Typed values (numbers/booleans) need type-matched candidates since Mongo
+    // equality is type-strict; the JS re-check below normalizes the rest.
+    if (propFilter.value === undefined) {
+      filter[`properties.${propFilter.key}`] = { $exists: true };
+    } else {
+      const candidates: unknown[] = [propFilter.value];
+      if (/^-?\d+$/.test(propFilter.value)) candidates.push(Number.parseInt(propFilter.value, 10));
+      else if (/^-?\d*\.\d+$/.test(propFilter.value)) candidates.push(Number.parseFloat(propFilter.value));
+      else if (propFilter.value === "true") candidates.push(true);
+      else if (propFilter.value === "false") candidates.push(false);
+      filter[`properties.${propFilter.key}`] = candidates.length > 1 ? { $in: candidates } : propFilter.value;
+    }
+  }
   const total = await Note.countDocuments(filter);
   const docs = await Note.find(filter)
-    .select("folderId title tags isDaily dailyDate body updatedAt")
+    .select("folderId title tags properties aliases isDaily dailyDate body updatedAt")
     .sort({ updatedAt: -1 })
     .skip((opts.page - 1) * opts.limit)
     .limit(opts.limit)
     .lean();
-  return { items: docs.map((d) => toSummary(d as Record<string, unknown>)), total };
+  let items = docs.map((d) => toSummary(d as Record<string, unknown>));
+  if (propFilter?.value !== undefined) {
+    // boolean/number coercion: Mongo equality is type-strict, so re-check in JS
+    // (bounded by the page size) to make `done:true`/`count:3` match typed values.
+    const wanted = propFilter.value;
+    items = items.filter((i) => propertyMatches(i.properties[propFilter.key], wanted));
+  }
+  return { items, total };
 }
 
 export async function getHealthPanel(userId: string, vaultId: string) {
