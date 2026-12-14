@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import type { CanvasBoard, DailyCalendar, NoteSummary, Template, User } from "@/components/types";
+import type { CanvasBoard, DailyCalendar, NoteRevision, NoteSummary, Template, User } from "@/components/types";
 import { Button, Field, Modal, Select, Switch, TextArea, TextInput } from "@/components/ui/primitives";
 import { IconCalendar, IconFlame, IconSearch, IconTemplate } from "@/components/icons";
 
@@ -563,6 +563,131 @@ export function VaultPicker({
           <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder="New board name…" aria-label="New board name" />
           <Button type="submit" variant="primary" disabled={!name.trim()}>Create</Button>
         </form>
+      </div>
+    </Modal>
+  );
+}
+
+const SOURCE_LABELS: Record<NoteRevision["source"], string> = {
+  edit: "Edit",
+  restore: "Restore",
+  template: "Template",
+  capture: "Quick capture",
+};
+
+export function HistoryModal({
+  open,
+  onClose,
+  noteTitle,
+  revisions,
+  loading,
+  onRestore,
+}: {
+  open: boolean;
+  onClose: () => void;
+  noteTitle: string;
+  revisions: NoteRevision[];
+  loading: boolean;
+  onRestore: (revisionId: string) => Promise<void>;
+}) {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      const t = setTimeout(() => {
+        setSelectedId(revisions[0]?.id ?? null);
+        setConfirmId(null);
+      }, 0);
+      return () => clearTimeout(t);
+    }
+  }, [open, revisions]);
+
+  const selected = revisions.find((r) => r.id === selectedId) ?? revisions[0] ?? null;
+
+  return (
+    <Modal open={open} onClose={onClose} title={`History — ${noteTitle}`} wide>
+      <div className="flex flex-col gap-3">
+        <p className="text-[13px] text-text-muted">
+          Every edit keeps the previous version (up to 50 per note). Restoring snapshots the current
+          version first, so a restore is itself undoable.
+        </p>
+        {loading ? (
+          <p className="py-6 text-center text-sm text-text-muted">Loading history…</p>
+        ) : revisions.length === 0 ? (
+          <p className="py-6 text-center text-sm text-text-muted">
+            No revisions yet. Edit this note and the previous version will appear here.
+          </p>
+        ) : (
+          <div className="flex gap-3">
+            <ul className="mv-scroll flex max-h-[52vh] w-52 shrink-0 flex-col gap-1 overflow-y-auto" aria-label="Revisions">
+              {revisions.map((r) => (
+                <li key={r.id}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(r.id)}
+                    aria-pressed={selected?.id === r.id}
+                    className={`w-full rounded-md px-2.5 py-2 text-left transition-colors ${
+                      selected?.id === r.id ? "bg-accent-soft text-accent" : "text-text-secondary hover:bg-bg-hover"
+                    }`}
+                  >
+                    <span className="block text-[13px] font-medium">
+                      {new Date(r.createdAt).toLocaleString(undefined, {
+                        month: "short",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                    <span className="block text-[12px] text-text-muted">
+                      {SOURCE_LABELS[r.source]} · {r.title}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              {selected ? (
+                <>
+                  <pre className="mv-scroll max-h-[44vh] flex-1 overflow-y-auto rounded-md border border-border-subtle bg-bg-input p-3 font-mono text-[12px] whitespace-pre-wrap text-text-primary">
+                    {selected.body || "(empty body)"}
+                  </pre>
+                  {confirmId === selected.id ? (
+                    <div className="flex items-center gap-2">
+                      <span className="flex-1 text-[13px] text-text-secondary">Restore this version? The current version is kept as a new revision.</span>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        loading={busyId === selected.id}
+                        onClick={async () => {
+                          setBusyId(selected.id);
+                          try {
+                            await onRestore(selected.id);
+                            setConfirmId(null);
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                      >
+                        Restore
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmId(null)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <div>
+                      <Button size="sm" variant="primary" onClick={() => setConfirmId(selected.id)}>
+                        Restore this version
+                      </Button>
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </div>
+          </div>
+        )}
       </div>
     </Modal>
   );

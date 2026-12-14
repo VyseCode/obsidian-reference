@@ -68,6 +68,23 @@ noteSchema.index({ title: "text", body: "text" });
 export type NoteDoc = InferSchemaType<typeof noteSchema>;
 export const Note = cached<NoteDoc>("Note", noteSchema);
 
+const noteRevisionSchema = new Schema(
+  {
+    noteId: { type: Schema.Types.ObjectId, ref: "Note", required: true, index: true },
+    vaultId: { type: Schema.Types.ObjectId, ref: "Vault", required: true, index: true },
+    ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    title: { type: String, required: true, trim: true, maxlength: 160 },
+    body: { type: String, default: "", maxlength: 100000 },
+    tags: { type: [String], default: [] },
+    source: { type: String, enum: ["edit", "restore", "template", "capture"], default: "edit" },
+    seedKey: { type: String, unique: true, sparse: true },
+  },
+  { timestamps: true, strict: true },
+);
+noteRevisionSchema.index({ noteId: 1, createdAt: -1 });
+export type NoteRevisionDoc = InferSchemaType<typeof noteRevisionSchema>;
+export const NoteRevision = cached<NoteRevisionDoc>("NoteRevision", noteRevisionSchema);
+
 const templateSchema = new Schema(
   {
     vaultId: { type: Schema.Types.ObjectId, ref: "Vault", required: true, index: true },

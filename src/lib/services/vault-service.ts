@@ -1,5 +1,5 @@
 import { connectDB } from "@/lib/db";
-import { Vault, Folder, Note, Template, Canvas } from "@/lib/models";
+import { Vault, Folder, Note, NoteRevision, Template, Canvas } from "@/lib/models";
 import { ApiError, notFound } from "@/lib/api";
 import { publish } from "@/lib/events";
 import { oid, iso } from "@/lib/serialize";
@@ -125,6 +125,7 @@ export async function deleteVault(userId: string, vaultId: string): Promise<void
   if (!vault) throw notFound("Vault not found.");
   const count = await Vault.countDocuments({ ownerId: userId });
   if (count <= 1) throw new ApiError("You cannot delete your only vault.", 409, "conflict");
+  await NoteRevision.deleteMany({ vaultId });
   await Note.deleteMany({ vaultId });
   await Folder.deleteMany({ vaultId });
   await Template.deleteMany({ vaultId });
@@ -245,6 +246,7 @@ export async function deleteFolder(userId: string, folderId: string): Promise<vo
       }
     }
   }
+  await NoteRevision.deleteMany({ vaultId, noteId: { $in: await Note.find({ vaultId, folderId: { $in: [...toDelete] } }).select("_id").lean().then((ds) => ds.map((d) => d._id)) } });
   await Note.deleteMany({ vaultId, folderId: { $in: [...toDelete] } });
   await Folder.deleteMany({ _id: { $in: [...toDelete] } });
   publish({ type: "folder.deleted", entity: "folder", entityId: folderId, vaultId, actorId: userId });
@@ -287,10 +289,45 @@ export async function getNote(userId: string, noteId: string): Promise<NoteDTO> 
   return toNote(note);
 }
 
+export const MAX_REVISIONS_PER_NOTE = 50;
+
+export type RevisionSource = "edit" | "restore" | "template" | "capture";
+
+/**
+ * Snapshot a note's current title/body/tags as a revision (no-op when the
+ * snapshot would be identical to the latest revision), then prune to the
+ * newest MAX_REVISIONS_PER_NOTE revisions for the note.
+ */
+export async function snapshotRevision(
+  note: Record<string, unknown>,
+  source: RevisionSource,
+): Promise<void> {
+  const noteId = oid(note._id);
+  const title = String(note.title ?? "");
+  const body = String(note.body ?? "");
+  const tags = Array.isArray(note.tags) ? (note.tags as string[]) : [];
+  const latest = await NoteRevision.findOne({ noteId }).sort({ createdAt: -1 }).select("title body").lean();
+  if (latest && String(latest.title) === title && String(latest.body) === body) return;
+  await NoteRevision.create({
+    noteId,
+    vaultId: String(note.vaultId ?? ""),
+    ownerId: String(note.ownerId ?? ""),
+    title,
+    body,
+    tags,
+    source,
+  });
+  const excess = await NoteRevision.find({ noteId }).select("_id").sort({ createdAt: -1 }).skip(MAX_REVISIONS_PER_NOTE).lean();
+  if (excess.length) {
+    await NoteRevision.deleteMany({ _id: { $in: excess.map((d) => d._id) } });
+  }
+}
+
 export async function patchNote(
   userId: string,
   noteId: string,
   patch: { title?: string; body?: string; folderId?: string | null },
+  opts?: { source?: RevisionSource },
 ): Promise<NoteDTO> {
   const note = await requireNote(userId, noteId);
   const vaultId = oid(note.vaultId);
@@ -311,13 +348,71 @@ export async function patchNote(
     }
     set.folderId = patch.folderId;
   }
+  // snapshot the pre-change state (skip no-op writes: identical title+body)
+  const titleChanged = patch.title !== undefined && patch.title !== String(note.title ?? "");
+  const bodyChanged = patch.body !== undefined && patch.body !== String(note.body ?? "");
+  if (titleChanged || bodyChanged) {
+    await snapshotRevision(note, opts?.source ?? "edit");
+  }
   const updated = await Note.findByIdAndUpdate(noteId, { $set: set }, { new: true, runValidators: true }).lean();
   publish({ type: "note.updated", entity: "note", entityId: noteId, vaultId, actorId: userId });
   return toNote(updated as Record<string, unknown>);
 }
 
+export type NoteRevisionDTO = {
+  id: string;
+  noteId: string;
+  title: string;
+  body: string;
+  tags: string[];
+  source: RevisionSource;
+  createdAt: string;
+};
+
+function toRevision(doc: Record<string, unknown>): NoteRevisionDTO {
+  return {
+    id: oid(doc._id),
+    noteId: oid(doc.noteId),
+    title: String(doc.title ?? ""),
+    body: String(doc.body ?? ""),
+    tags: Array.isArray(doc.tags) ? (doc.tags as string[]) : [],
+    source: (["edit", "restore", "template", "capture"].includes(String(doc.source)) ? String(doc.source) : "edit") as RevisionSource,
+    createdAt: doc.createdAt ? iso(doc.createdAt) : "",
+  };
+}
+
+export async function listRevisions(userId: string, noteId: string): Promise<NoteRevisionDTO[]> {
+  await requireNote(userId, noteId);
+  const docs = await NoteRevision.find({ noteId, ownerId: userId })
+    .sort({ createdAt: -1 })
+    .limit(MAX_REVISIONS_PER_NOTE)
+    .lean();
+  return docs.map((d) => toRevision(d as Record<string, unknown>));
+}
+
+export async function restoreRevision(userId: string, noteId: string, revisionId: string): Promise<NoteDTO> {
+  const note = await requireNote(userId, noteId);
+  const vaultId = oid(note.vaultId);
+  const revision = await NoteRevision.findOne({ _id: revisionId, noteId, ownerId: userId }).lean();
+  if (!revision) throw notFound("Revision not found.");
+  // restoring is itself undoable: snapshot the current state first
+  await snapshotRevision(note, "restore");
+  const revTitle = String(revision.title ?? "");
+  const revBody = String(revision.body ?? "");
+  const set: Record<string, unknown> = { body: revBody, tags: extractTags(revBody) };
+  if (revTitle !== String(note.title ?? "")) {
+    const dup = await Note.findOne({ vaultId, title: revTitle, _id: { $ne: noteId } }).select("_id").lean();
+    if (dup) throw new ApiError("A note with that title already exists in this vault.", 409, "conflict");
+    set.title = revTitle;
+  }
+  const updated = await Note.findByIdAndUpdate(noteId, { $set: set }, { new: true, runValidators: true }).lean();
+  publish({ type: "note.restored", entity: "note", entityId: noteId, vaultId, actorId: userId });
+  return toNote(updated as Record<string, unknown>);
+}
+
 export async function deleteNote(userId: string, noteId: string): Promise<void> {
   const note = await requireNote(userId, noteId);
+  await NoteRevision.deleteMany({ noteId });
   await Note.deleteOne({ _id: noteId });
   publish({ type: "note.deleted", entity: "note", entityId: noteId, vaultId: oid(note.vaultId), actorId: userId });
 }
@@ -614,6 +709,7 @@ export async function quickCapture(userId: string, vaultId: string, text: string
     return toNote(created.toObject() as Record<string, unknown>);
   }
   const stamp = todayKey();
+  await snapshotRevision(inbox as Record<string, unknown>, "capture");
   const updated = await Note.findByIdAndUpdate(
     inbox._id,
     { $set: { body: `${String(inbox.body ?? "")}\n- [${stamp}] ${text}` } },

@@ -58,3 +58,4 @@ export const IconMove = (p: P) => base({ ...p, children: (<><path d="M5 9l-3 3 3
 export const IconZoomIn = (p: P) => base({ ...p, children: (<><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M11 8v6M8 11h6" /></>) });
 export const IconZoomOut = (p: P) => base({ ...p, children: (<><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M8 11h6" /></>) });
 export const IconFocus = (p: P) => base({ ...p, children: (<><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></>) });
+export const IconHistory = (p: P) => base({ ...p, children: (<><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3.5 2" /></>) });

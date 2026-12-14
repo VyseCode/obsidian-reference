@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { renderMarkdown, countWords, type ResolveMap } from "@/lib/markdown";
 import type { Note, NoteSummary } from "@/components/types";
-import { IconEdit, IconEye } from "@/components/icons";
+import { IconEdit, IconEye, IconHistory } from "@/components/icons";
 
 export function Editor({
   note,
@@ -11,6 +11,7 @@ export function Editor({
   fontSize,
   defaultPreview,
   onSave,
+  onOpenHistory,
   onOpenNote,
   onOpenTag,
   onCreateUnresolved,
@@ -20,6 +21,7 @@ export function Editor({
   fontSize: number;
   defaultPreview: boolean;
   onSave: (noteId: string, patch: { title?: string; body?: string }) => Promise<void>;
+  onOpenHistory: (noteId: string) => void;
   onOpenNote: (noteId: string) => void;
   onOpenTag: (tag: string) => void;
   onCreateUnresolved: (title: string) => void;
@@ -105,6 +107,15 @@ export function Editor({
           className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[13px] transition-colors ${preview ? "bg-accent-soft text-accent" : "text-text-secondary hover:bg-bg-hover"}`}
         >
           <IconEye size={14} /> Preview
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenHistory(note.id)}
+          aria-label="Note history"
+          title="Version history"
+          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[13px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
+        >
+          <IconHistory size={14} /> History
         </button>
         <span className="ml-auto text-[12px] text-text-muted" role="status">
           {saving ? "Saving…" : dirty ? "Unsaved changes" : "Saved"}

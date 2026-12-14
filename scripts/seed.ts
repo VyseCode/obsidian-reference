@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { connectDB } from "../src/lib/db";
-import { User, Vault, Folder, Note, Template, Canvas } from "../src/lib/models";
+import { User, Vault, Folder, Note, NoteRevision, Template, Canvas } from "../src/lib/models";
 import { extractTags } from "../src/lib/markdown";
 
 const DEMO_PASSWORD = "Demo1234!";
@@ -630,6 +630,37 @@ async function main() {
     edges,
   });
 
+  // demo revision history for the Atlas hub note (idempotent via seedKey)
+  const atlasId = noteIds.get("atlas-overview")!;
+  const demoRevisions = [
+    {
+      key: "atlas-v1",
+      title: "Project Atlas Overview",
+      body: "# Project Atlas Overview\n\nEarly sketch of the Atlas hub note.\n\n## Workstreams\n\n- [[Atlas Roadmap Q1]]\n\n#project/atlas\n",
+      source: "edit" as const,
+      daysAgo: 13,
+    },
+    {
+      key: "atlas-v2",
+      title: "Project Atlas Overview",
+      body: "# Project Atlas Overview\n\n**Atlas** is our fictional mapping platform for field researchers. This note is the hub.\n\n## Workstreams\n\n- [[Atlas Roadmap Q1]]\n- [[Atlas Data Model]]\n\n#project/atlas #active\n",
+      source: "edit" as const,
+      daysAgo: 6,
+    },
+  ];
+  for (const r of demoRevisions) {
+    const rid = await upsert(NoteRevision as never, `revision:demo:${r.key}`, {
+      noteId: atlasId,
+      vaultId,
+      ownerId: adaId,
+      title: r.title,
+      body: r.body,
+      tags: extractTags(r.body),
+      source: r.source,
+    });
+    await NoteRevision.updateOne({ _id: rid }, { $set: { createdAt: daysAgo(r.daysAgo), updatedAt: daysAgo(r.daysAgo) } });
+  }
+
   const counts = {
     users: await User.countDocuments({ seedKey: { $exists: true } }),
     vaults: await Vault.countDocuments({ seedKey: { $exists: true } }),
@@ -637,6 +668,7 @@ async function main() {
     notes: await Note.countDocuments({ seedKey: { $exists: true } }),
     templates: await Template.countDocuments({ seedKey: { $exists: true } }),
     canvases: await Canvas.countDocuments({ seedKey: { $exists: true } }),
+    revisions: await NoteRevision.countDocuments({ seedKey: { $exists: true } }),
   };
   console.log("[seed] counts:", counts);
   console.log("[seed] demo accounts:");
