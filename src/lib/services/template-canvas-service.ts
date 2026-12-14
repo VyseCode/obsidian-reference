@@ -3,7 +3,7 @@ import { ApiError, notFound } from "@/lib/api";
 import { publish } from "@/lib/events";
 import { oid, iso } from "@/lib/serialize";
 import { extractTags } from "@/lib/markdown";
-import { requireVault } from "@/lib/services/vault-service";
+import { requireVault, snapshotRevision } from "@/lib/services/vault-service";
 
 export type TemplateDTO = {
   id: string;
@@ -99,6 +99,7 @@ export async function applyTemplate(
     const note = await Note.findOne({ _id: input.appendToNoteId, ownerId: userId, vaultId: input.vaultId }).lean();
     if (!note) throw notFound("Note not found.");
     const noteId = oid(note._id);
+    await snapshotRevision(note as Record<string, unknown>, "template");
     const body = `${String(note.body ?? "")}\n\n${applyTemplateVars(String(t.body ?? ""), String(note.title))}`;
     const updated = await Note.findByIdAndUpdate(
       noteId,
