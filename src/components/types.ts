@@ -100,3 +100,15 @@ export type CanvasBoard = {
 };
 
 export type DailyCalendar = { month: string; days: string[]; streak: number; today: string };
+
+export type RevisionSource = "edit" | "restore" | "template" | "capture";
+
+export type NoteRevision = {
+  id: string;
+  noteId: string;
+  title: string;
+  body: string;
+  tags: string[];
+  source: RevisionSource;
+  createdAt: string;
+};

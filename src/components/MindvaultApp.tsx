@@ -10,6 +10,7 @@ import type {
   HealthPanel,
   LinkInfo,
   Note,
+  NoteRevision,
   NoteSummary,
   TagCount,
   Template,
@@ -27,6 +28,7 @@ import {
   DailyModal,
   FolderSelect,
   HelpModal,
+  HistoryModal,
   SearchModal,
   SettingsModal,
   TemplatesModal,
@@ -110,6 +112,9 @@ export function MindvaultApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [historyNoteId, setHistoryNoteId] = useState<string | null>(null);
+  const [revisions, setRevisions] = useState<NoteRevision[]>([]);
+  const [revisionsLoading, setRevisionsLoading] = useState(false);
   const [canvasPickerOpen, setCanvasPickerOpen] = useState(false);
   const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -377,6 +382,34 @@ export function MindvaultApp() {
       }
     },
     [vaultId, loadTree, loadTags],
+  );
+
+  const openHistory = useCallback(async (noteId: string) => {
+    setHistoryNoteId(noteId);
+    setRevisionsLoading(true);
+    try {
+      const data = await api.get<{ revisions: NoteRevision[] }>(`/api/notes/${noteId}/revisions`);
+      setRevisions(data.revisions);
+    } catch {
+      setRevisions([]);
+    } finally {
+      setRevisionsLoading(false);
+    }
+  }, []);
+
+  const restoreRevision = useCallback(
+    async (revisionId: string) => {
+      if (!historyNoteId) return;
+      const data = await api.post<{ note: Note }>(`/api/notes/${historyNoteId}/revisions/${revisionId}/restore`);
+      setOpenNotes((prev) => prev.map((n) => (n.id === data.note.id ? data.note : n)));
+      if (vaultId) {
+        loadTree(vaultId);
+        loadTags(vaultId);
+      }
+      toast("Restored previous version");
+      await openHistory(historyNoteId);
+    },
+    [historyNoteId, vaultId, loadTree, loadTags, toast, openHistory],
   );
 
   const createNote = useCallback(
@@ -773,6 +806,7 @@ export function MindvaultApp() {
                   fontSize={user.editorFontSize}
                   defaultPreview={user.defaultPreview}
                   onSave={saveNote}
+                  onOpenHistory={openHistory}
                   onOpenNote={openNoteById}
                   onOpenTag={(tag) => {
                     setActiveTag(tag);
@@ -965,6 +999,14 @@ export function MindvaultApp() {
         }}
       />
       <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+      <HistoryModal
+        open={historyNoteId !== null}
+        onClose={() => setHistoryNoteId(null)}
+        noteTitle={openNotes.find((n) => n.id === historyNoteId)?.title ?? ""}
+        revisions={revisions}
+        loading={revisionsLoading}
+        onRestore={restoreRevision}
+      />
       <VaultPicker
         open={canvasPickerOpen}
         onClose={() => setCanvasPickerOpen(false)}
