@@ -55,6 +55,9 @@ const noteSchema = new Schema(
     title: { type: String, required: true, trim: true, maxlength: 160 },
     body: { type: String, default: "", maxlength: 100000 },
     tags: { type: [String], default: [] },
+    // denormalized frontmatter (parsed from body on save; body stays source of truth)
+    properties: { type: Schema.Types.Mixed, default: {} },
+    aliases: { type: [String], default: [] },
     isDaily: { type: Boolean, default: false },
     dailyDate: { type: String, default: null, maxlength: 10 },
     seedKey: { type: String, unique: true, sparse: true },

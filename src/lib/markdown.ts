@@ -137,7 +137,7 @@ function inline(text: string, resolve?: ResolveMap): string {
 }
 
 export function renderMarkdown(body: string, resolve?: ResolveMap): string {
-  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  const lines = parseFrontmatter(body).content.replace(/\r\n/g, "\n").split("\n");
   const html: string[] = [];
   let i = 0;
   let listType: "ul" | "ol" | null = null;
@@ -276,7 +276,7 @@ export type HeadingRef = { level: number; text: string };
 export function extractHeadings(body: string): HeadingRef[] {
   const out: HeadingRef[] = [];
   let inFence = false;
-  for (const line of body.split("\n")) {
+  for (const line of parseFrontmatter(body).content.split("\n")) {
     if (/^```/.test(line)) {
       inFence = !inFence;
       continue;
@@ -289,13 +289,155 @@ export function extractHeadings(body: string): HeadingRef[] {
 }
 
 export function countWords(body: string): number {
-  const text = stripCode(body).replace(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g, "$1");
+  const text = stripCode(parseFrontmatter(body).content).replace(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g, "$1");
   const words = text.match(/\S+/g);
   return words ? words.length : 0;
 }
 
+/* ---------------- frontmatter (note properties) ----------------
+ * Hand-rolled YAML subset parser/serializer for a leading `--- ... ---`
+ * block. The body stays the source of truth; services denormalize the
+ * parsed map onto the Note document (mirroring the inline-tags pattern).
+ * Supported values: quoted/plain scalars, booleans, numbers, ISO dates,
+ * inline lists `[a, b]`, and block lists (`key:` followed by `- item`).
+ * Malformed blocks are ignored safely (treated as ordinary body text).
+ */
+
+export type PropertyValue = string | number | boolean | string[];
+
+export type ParsedFrontmatter = {
+  /** parsed key -> value map (keys lowercased) */
+  properties: Record<string, PropertyValue>;
+  /** body with the frontmatter block removed */
+  content: string;
+  /** true when a well-formed leading block was found */
+  found: boolean;
+};
+
+const FM_KEY_RE = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/;
+const FM_ITEM_RE = /^\s*-\s+(.*)$/;
+const FM_DATE_RE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?$/;
+
+function parseScalar(raw: string): PropertyValue {
+  const v = raw.trim();
+  if (v.startsWith("[") && v.endsWith("]")) {
+    const inner = v.slice(1, -1).trim();
+    if (!inner) return [];
+    return inner.split(",").map((s) => unquote(s.trim())).filter((s) => s !== "");
+  }
+  const unquoted = unquote(v);
+  if (unquoted !== v) return unquoted; // quoted scalars stay strings
+  if (v === "true") return true;
+  if (v === "false") return false;
+  if (/^-?\d+$/.test(v)) return Number.parseInt(v, 10);
+  if (/^-?\d*\.\d+$/.test(v)) return Number.parseFloat(v);
+  return v; // plain string (ISO dates included — kept as strings)
+}
+
+function unquote(v: string): string {
+  if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
+    return v.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  }
+  if (v.length >= 2 && v.startsWith("'") && v.endsWith("'")) {
+    return v.slice(1, -1).replace(/''/g, "'");
+  }
+  return v;
+}
+
+export function parseFrontmatter(body: string): ParsedFrontmatter {
+  const none: ParsedFrontmatter = { properties: {}, content: body, found: false };
+  if (!body.startsWith("---\n") && !body.startsWith("---\r\n")) return none;
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  if (lines[0].trim() !== "---") return none;
+  let end = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === "---" || lines[i].trim() === "...") {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) return none; // unterminated block: ignore safely
+
+  const properties: Record<string, PropertyValue> = {};
+  let listKey: string | null = null;
+  for (let i = 1; i < end; i++) {
+    const line = lines[i];
+    if (line.trim() === "" || line.trim().startsWith("#")) continue;
+    const item = line.match(FM_ITEM_RE);
+    if (item && listKey) {
+      const cur = properties[listKey];
+      const arr = Array.isArray(cur) ? cur : [];
+      arr.push(unquote(item[1].trim()));
+      properties[listKey] = arr;
+      continue;
+    }
+    const kv = line.match(FM_KEY_RE);
+    if (!kv) continue; // unknown line shape: skip, never throw
+    const key = kv[1].toLowerCase();
+    const raw = kv[2].trim();
+    if (raw === "") {
+      properties[key] = [];
+      listKey = key;
+    } else {
+      properties[key] = parseScalar(raw);
+      listKey = null;
+    }
+  }
+  return { properties, content: lines.slice(end + 1).join("\n"), found: true };
+}
+
+function formatScalar(v: PropertyValue): string {
+  if (Array.isArray(v)) return `[${v.map((s) => formatScalar(s)).join(", ")}]`;
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (typeof v === "number") return String(v);
+  // quote when the plain form would re-parse as another type or break YAML
+  if (
+    v === "" ||
+    /^(true|false)$/i.test(v) ||
+    /^-?\d+(\.\d+)?$/.test(v) ||
+    FM_DATE_RE.test(v) ||
+    /[:#[\]{},&*!|>'"%@`]/.test(v) ||
+    v.trim() !== v
+  ) {
+    return `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  }
+  return v;
+}
+
+/** Serialize properties back into a leading frontmatter block + content. */
+export function serializeFrontmatter(properties: Record<string, PropertyValue>, content: string): string {
+  const keys = Object.keys(properties).sort();
+  if (keys.length === 0) return content;
+  const block = ["---", ...keys.map((k) => `${k}: ${formatScalar(properties[k])}`), "---", ""].join("\n");
+  return `${block}${content}`;
+}
+
+/** Replace (or insert/remove) the frontmatter block of a body. */
+export function setFrontmatter(body: string, properties: Record<string, PropertyValue>): string {
+  const { content } = parseFrontmatter(body);
+  return serializeFrontmatter(properties, content);
+}
+
+/** Frontmatter `tags:`/`aliases:` merged with inline `#tags` (lowercased, deduped). */
+export function mergeTags(properties: Record<string, PropertyValue>, body: string): string[] {
+  const tags = new Set(extractTags(body));
+  const fm = properties.tags;
+  const fmList = Array.isArray(fm) ? fm : typeof fm === "string" && fm ? [fm] : [];
+  for (const t of fmList) {
+    const clean = t.trim().replace(/^#/, "").toLowerCase().replace(/\/+$/, "");
+    if (clean && !/^\d+$/.test(clean)) tags.add(clean);
+  }
+  return [...tags].sort();
+}
+
+export function frontmatterAliases(properties: Record<string, PropertyValue>): string[] {
+  const a = properties.aliases;
+  const list = Array.isArray(a) ? a : typeof a === "string" && a ? [a] : [];
+  return list.map((s) => s.trim()).filter(Boolean);
+}
+
 export function excerptOf(body: string, max = 140): string {
-  const text = stripCode(body)
+  const text = stripCode(parseFrontmatter(body).content)
     .replace(/!\[\[[^\]]+\]\]/g, " ")
     .replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_m, t: string, a?: string) => a ?? t)
     .replace(/[#>*`_-]/g, " ")
