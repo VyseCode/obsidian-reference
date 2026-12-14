@@ -20,6 +20,8 @@ export type Folder = {
   updatedAt: string;
 };
 
+export type PropertyValue = string | number | boolean | string[];
+
 export type Note = {
   id: string;
   vaultId: string;
@@ -27,6 +29,8 @@ export type Note = {
   title: string;
   body: string;
   tags: string[];
+  properties: Record<string, PropertyValue>;
+  aliases: string[];
   isDaily: boolean;
   dailyDate: string | null;
   createdAt: string;
@@ -39,6 +43,8 @@ export type NoteSummary = {
   folderId: string | null;
   title: string;
   tags: string[];
+  properties: Record<string, PropertyValue>;
+  aliases: string[];
   isDaily: boolean;
   dailyDate: string | null;
   excerpt: string;

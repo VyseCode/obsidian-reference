@@ -379,6 +379,19 @@ export function MindvaultApp() {
     [vaultId, loadTree, loadTags],
   );
 
+  const saveProperties = useCallback(
+    async (noteId: string, properties: Note["properties"]) => {
+      const data = await api.patch<{ note: Note }>(`/api/notes/${noteId}/properties`, { properties });
+      setOpenNotes((prev) => prev.map((n) => (n.id === noteId ? data.note : n)));
+      if (vaultId) {
+        loadTree(vaultId);
+        loadTags(vaultId);
+      }
+      return data.note;
+    },
+    [vaultId, loadTree, loadTags],
+  );
+
   const createNote = useCallback(
     async (title: string, folderId: string | null, body?: string) => {
       if (!vaultId) return null;
@@ -773,6 +786,7 @@ export function MindvaultApp() {
                   fontSize={user.editorFontSize}
                   defaultPreview={user.defaultPreview}
                   onSave={saveNote}
+                  onSaveProperties={saveProperties}
                   onOpenNote={openNoteById}
                   onOpenTag={(tag) => {
                     setActiveTag(tag);
