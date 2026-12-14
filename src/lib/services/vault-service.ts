@@ -533,7 +533,18 @@ export async function searchNotes(
   }
   if (propFilter) {
     // Mongo dot-notation on the denormalized map; array values match by containment.
-    filter[`properties.${propFilter.key}`] = propFilter.value ?? { $exists: true };
+    // Typed values (numbers/booleans) need type-matched candidates since Mongo
+    // equality is type-strict; the JS re-check below normalizes the rest.
+    if (propFilter.value === undefined) {
+      filter[`properties.${propFilter.key}`] = { $exists: true };
+    } else {
+      const candidates: unknown[] = [propFilter.value];
+      if (/^-?\d+$/.test(propFilter.value)) candidates.push(Number.parseInt(propFilter.value, 10));
+      else if (/^-?\d*\.\d+$/.test(propFilter.value)) candidates.push(Number.parseFloat(propFilter.value));
+      else if (propFilter.value === "true") candidates.push(true);
+      else if (propFilter.value === "false") candidates.push(false);
+      filter[`properties.${propFilter.key}`] = candidates.length > 1 ? { $in: candidates } : propFilter.value;
+    }
   }
   const total = await Note.countDocuments(filter);
   const docs = await Note.find(filter)
